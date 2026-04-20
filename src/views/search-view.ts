@@ -92,6 +92,10 @@ export class ReadingHistorySearchView extends ItemView {
       this.query = this.searchInputEl?.value ?? "";
     });
     this.searchInputEl.addEventListener("keydown", (event) => {
+      if (this.isImeConfirm(event)) {
+        return;
+      }
+
       if (event.key === "Enter") {
         event.preventDefault();
         void this.runSearch();
@@ -383,5 +387,9 @@ export class ReadingHistorySearchView extends ItemView {
 
   private safeText(value: string | undefined): string {
     return typeof value === "string" ? value.trim() : "";
+  }
+
+  private isImeConfirm(event: KeyboardEvent): boolean {
+    return event.isComposing || event.keyCode === 229;
   }
 }

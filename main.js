@@ -351,6 +351,9 @@ var ReadingHistorySearchView = class extends import_obsidian5.ItemView {
       this.query = (_b = (_a = this.searchInputEl) == null ? void 0 : _a.value) != null ? _b : "";
     });
     this.searchInputEl.addEventListener("keydown", (event) => {
+      if (this.isImeConfirm(event)) {
+        return;
+      }
       if (event.key === "Enter") {
         event.preventDefault();
         void this.runSearch();
@@ -603,6 +606,9 @@ var ReadingHistorySearchView = class extends import_obsidian5.ItemView {
   safeText(value) {
     return typeof value === "string" ? value.trim() : "";
   }
+  isImeConfirm(event) {
+    return event.isComposing || event.keyCode === 229;
+  }
 };
 
 // src/main.ts
@@ -619,6 +625,9 @@ var ReadingHistoryPlugin = class extends import_obsidian6.Plugin {
       READING_HISTORY_VIEW_TYPE,
       (leaf) => new ReadingHistorySearchView(leaf, this)
     );
+    this.addRibbonIcon("book-open", "Reading History \u3092\u958B\u304F", () => {
+      void this.activateSearchView();
+    });
     this.addSettingTab(new ReadingHistorySettingTab(this.app, this));
     this.addCommand({
       id: "register-book",

@@ -51,6 +51,10 @@ export class TitleInputModal extends Modal {
     cancelButton.addEventListener("click", () => this.finish(null));
     submitButton.addEventListener("click", submit);
     inputEl.addEventListener("keydown", (event) => {
+      if (this.isImeConfirm(event)) {
+        return;
+      }
+
       if (event.key === "Enter") {
         event.preventDefault();
         submit();
@@ -84,5 +88,9 @@ export class TitleInputModal extends Modal {
     this.isSettled = true;
     this.close();
     this.resolver?.(value);
+  }
+
+  private isImeConfirm(event: KeyboardEvent): boolean {
+    return event.isComposing || event.keyCode === 229;
   }
 }

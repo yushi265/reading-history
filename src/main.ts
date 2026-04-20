@@ -25,6 +25,10 @@ export default class ReadingHistoryPlugin extends Plugin {
       (leaf) => new ReadingHistorySearchView(leaf, this),
     );
 
+    this.addRibbonIcon("book-open", "Reading History を開く", () => {
+      void this.activateSearchView();
+    });
+
     this.addSettingTab(new ReadingHistorySettingTab(this.app, this));
 
     this.addCommand({
