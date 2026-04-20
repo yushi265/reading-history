@@ -25,7 +25,11 @@ type GoogleBooksVolume = {
 
 type GoogleBooksResponse = {
   items?: GoogleBooksVolume[];
+  totalItems?: number;
 };
+
+const SEARCH_RESULT_LIMIT = 30;
+const GOOGLE_BOOKS_PAGE_SIZE = 20;
 
 export class GoogleBooksService {
   async searchByTitle(title: string): Promise<Book[]> {
@@ -53,40 +57,57 @@ export class GoogleBooksService {
 
   private async fetchBooks(queryText: string): Promise<Book[]> {
     const query = encodeURIComponent(queryText);
-    const url = `https://www.googleapis.com/books/v1/volumes?q=${query}&maxResults=10`;
+    const books: Book[] = [];
+    let startIndex = 0;
+    let totalItems = Number.POSITIVE_INFINITY;
 
-    let responseText = "";
+    while (books.length < SEARCH_RESULT_LIMIT && startIndex < totalItems) {
+      const pageSize = Math.min(GOOGLE_BOOKS_PAGE_SIZE, SEARCH_RESULT_LIMIT - books.length);
+      const url = `https://www.googleapis.com/books/v1/volumes?q=${query}&maxResults=${pageSize}&startIndex=${startIndex}`;
 
-    try {
-      const response = await requestUrl({
-        url,
-        method: "GET",
-        headers: {
-          Accept: "application/json",
-        },
-      });
+      let responseText = "";
 
-      responseText = response.text;
+      try {
+        const response = await requestUrl({
+          url,
+          method: "GET",
+          headers: {
+            Accept: "application/json",
+          },
+        });
 
-      if (response.status >= 400) {
-        throw new Error(`Google Books API error: ${response.status}`);
+        responseText = response.text;
+
+        if (response.status >= 400) {
+          throw new Error(`Google Books API error: ${response.status}`);
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`Google Books API request failed: ${message}`);
       }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Google Books API request failed: ${message}`);
+
+      try {
+        const data = JSON.parse(responseText) as GoogleBooksResponse;
+        const items = data.items ?? [];
+        const normalizedBooks = items
+          .map((item) => this.normalizeBook(item))
+          .filter((book): book is Book => book !== null);
+
+        books.push(...normalizedBooks);
+        totalItems = typeof data.totalItems === "number" ? data.totalItems : books.length;
+
+        if (items.length === 0) {
+          break;
+        }
+
+        startIndex += items.length;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`Google Books API response parse failed: ${message}`);
+      }
     }
 
-    try {
-      const data = JSON.parse(responseText) as GoogleBooksResponse;
-      const items = data.items ?? [];
-
-      return items
-        .map((item) => this.normalizeBook(item))
-        .filter((book): book is Book => book !== null);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Google Books API response parse failed: ${message}`);
-    }
+    return books;
   }
 
   private normalizeBook(item: GoogleBooksVolume): Book | null {
@@ -139,7 +160,7 @@ export class GoogleBooksService {
 
     return Array.from(uniqueBooks.values())
       .sort((left, right) => this.scoreBook(right, normalizedQuery) - this.scoreBook(left, normalizedQuery))
-      .slice(0, 10);
+      .slice(0, SEARCH_RESULT_LIMIT);
   }
 
   private scoreBook(book: Book, normalizedQuery: string): number {

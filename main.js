@@ -27,6 +27,8 @@ var import_obsidian6 = require("obsidian");
 
 // src/services/google-books-service.ts
 var import_obsidian = require("obsidian");
+var SEARCH_RESULT_LIMIT = 30;
+var GOOGLE_BOOKS_PAGE_SIZE = 20;
 var GoogleBooksService = class {
   async searchByTitle(title) {
     const normalizedTitle = title.trim();
@@ -50,32 +52,45 @@ var GoogleBooksService = class {
   async fetchBooks(queryText) {
     var _a;
     const query = encodeURIComponent(queryText);
-    const url = `https://www.googleapis.com/books/v1/volumes?q=${query}&maxResults=10`;
-    let responseText = "";
-    try {
-      const response = await (0, import_obsidian.requestUrl)({
-        url,
-        method: "GET",
-        headers: {
-          Accept: "application/json"
+    const books = [];
+    let startIndex = 0;
+    let totalItems = Number.POSITIVE_INFINITY;
+    while (books.length < SEARCH_RESULT_LIMIT && startIndex < totalItems) {
+      const pageSize = Math.min(GOOGLE_BOOKS_PAGE_SIZE, SEARCH_RESULT_LIMIT - books.length);
+      const url = `https://www.googleapis.com/books/v1/volumes?q=${query}&maxResults=${pageSize}&startIndex=${startIndex}`;
+      let responseText = "";
+      try {
+        const response = await (0, import_obsidian.requestUrl)({
+          url,
+          method: "GET",
+          headers: {
+            Accept: "application/json"
+          }
+        });
+        responseText = response.text;
+        if (response.status >= 400) {
+          throw new Error(`Google Books API error: ${response.status}`);
         }
-      });
-      responseText = response.text;
-      if (response.status >= 400) {
-        throw new Error(`Google Books API error: ${response.status}`);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`Google Books API request failed: ${message}`);
       }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Google Books API request failed: ${message}`);
+      try {
+        const data = JSON.parse(responseText);
+        const items = (_a = data.items) != null ? _a : [];
+        const normalizedBooks = items.map((item) => this.normalizeBook(item)).filter((book) => book !== null);
+        books.push(...normalizedBooks);
+        totalItems = typeof data.totalItems === "number" ? data.totalItems : books.length;
+        if (items.length === 0) {
+          break;
+        }
+        startIndex += items.length;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`Google Books API response parse failed: ${message}`);
+      }
     }
-    try {
-      const data = JSON.parse(responseText);
-      const items = (_a = data.items) != null ? _a : [];
-      return items.map((item) => this.normalizeBook(item)).filter((book) => book !== null);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Google Books API response parse failed: ${message}`);
-    }
+    return books;
   }
   normalizeBook(item) {
     var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o;
@@ -117,7 +132,7 @@ var GoogleBooksService = class {
         uniqueBooks.set(key, book);
       }
     }
-    return Array.from(uniqueBooks.values()).sort((left, right) => this.scoreBook(right, normalizedQuery) - this.scoreBook(left, normalizedQuery)).slice(0, 10);
+    return Array.from(uniqueBooks.values()).sort((left, right) => this.scoreBook(right, normalizedQuery) - this.scoreBook(left, normalizedQuery)).slice(0, SEARCH_RESULT_LIMIT);
   }
   scoreBook(book, normalizedQuery) {
     const normalizedTitle = this.normalizeForComparison(book.title);
