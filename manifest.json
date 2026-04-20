@@ -1,0 +1,9 @@
+{
+  "id": "reading-history",
+  "name": "Reading History",
+  "version": "0.1.0",
+  "minAppVersion": "1.6.0",
+  "description": "読んだ本の情報を検索して、Obsidianに読書履歴ノートとして登録します。",
+  "author": "shiina",
+  "isDesktopOnly": false
+}
