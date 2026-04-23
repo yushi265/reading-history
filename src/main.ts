@@ -57,7 +57,7 @@ export default class ReadingHistoryPlugin extends Plugin {
   }
 
   async searchBooks(query: string): Promise<Book[]> {
-    return this.googleBooksService.searchByTitle(query);
+    return this.googleBooksService.searchByTitle(query, this.settings.googleBooksApiKey);
   }
 
   async createBookNote(book: Book): Promise<TFile> {

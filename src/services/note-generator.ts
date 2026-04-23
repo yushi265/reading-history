@@ -2,13 +2,16 @@ import { App, TFile, normalizePath } from "obsidian";
 
 import type { Book } from "../types/book";
 import type { ReadingHistoryPluginSettings } from "../types/settings";
+import { CoverImageService } from "./cover-image-service";
 import { FileNameService } from "./file-name-service";
 
 export class NoteGenerator {
   private readonly fileNameService: FileNameService;
+  private readonly coverImageService: CoverImageService;
 
   constructor(private readonly app: App) {
     this.fileNameService = new FileNameService(app);
+    this.coverImageService = new CoverImageService(app);
   }
 
   async createBookNote(
@@ -19,8 +22,9 @@ export class NoteGenerator {
 
     await this.ensureFolder(folderPath);
 
+    const coverPath = await this.downloadCoverImage(book, folderPath);
     const filePath = await this.fileNameService.createUniqueMarkdownPath(folderPath, book.title);
-    const content = this.buildNoteContent(book, settings.defaultStatus);
+    const content = this.buildNoteContent(book, settings.defaultStatus, coverPath);
 
     return this.app.vault.create(filePath, content);
   }
@@ -44,7 +48,16 @@ export class NoteGenerator {
     }
   }
 
-  private buildNoteContent(book: Book, status: string): string {
+  private async downloadCoverImage(book: Book, folderPath: string): Promise<string> {
+    try {
+      return (await this.coverImageService.saveCoverImage(book, folderPath)) ?? "";
+    } catch (error) {
+      console.warn("Reading History: failed to save cover image", error);
+      return "";
+    }
+  }
+
+  private buildNoteContent(book: Book, status: string, coverPath: string): string {
     const registeredAt = this.formatDate(new Date());
     const frontmatter = [
       "---",
@@ -55,6 +68,7 @@ export class NoteGenerator {
       `publishedDate: "${this.escapeYaml(book.publishedDate)}"`,
       `isbn: "${this.escapeYaml(book.isbn)}"`,
       `coverUrl: "${this.escapeYaml(book.coverUrl)}"`,
+      `coverPath: "${this.escapeYaml(coverPath)}"`,
       `status: "${this.escapeYaml(status)}"`,
       `source: "${this.escapeYaml(book.source)}"`,
       `registeredAt: "${registeredAt}"`,
@@ -63,8 +77,8 @@ export class NoteGenerator {
 
     const lines: string[] = [frontmatter, "", `# ${book.title}`, ""];
 
-    if (book.coverUrl) {
-      lines.push(`![Cover](${book.coverUrl})`, "");
+    if (coverPath) {
+      lines.push(`![[${coverPath}]]`, "");
     }
 
     lines.push("## Summary", "", book.description || "", "", "## Memo", "");

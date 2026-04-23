@@ -30,14 +30,16 @@ type GoogleBooksResponse = {
 
 const SEARCH_RESULT_LIMIT = 30;
 const GOOGLE_BOOKS_PAGE_SIZE = 20;
+const MAX_RETRY_COUNT = 3;
+const INITIAL_RETRY_DELAY_MS = 600;
 
 export class GoogleBooksService {
-  async searchByTitle(title: string): Promise<Book[]> {
+  async searchByTitle(title: string, apiKey = ""): Promise<Book[]> {
     const normalizedTitle = title.trim();
     const errors: string[] = [];
 
     try {
-      const primaryBooks = await this.fetchBooks(`intitle:${normalizedTitle}`);
+      const primaryBooks = await this.fetchBooks(`intitle:${normalizedTitle}`, apiKey);
       if (primaryBooks.length > 0) {
         return this.rankBooks(normalizedTitle, primaryBooks);
       }
@@ -46,7 +48,7 @@ export class GoogleBooksService {
     }
 
     try {
-      const fallbackBooks = await this.fetchBooks(normalizedTitle);
+      const fallbackBooks = await this.fetchBooks(normalizedTitle, apiKey);
       return this.rankBooks(normalizedTitle, fallbackBooks);
     } catch (error) {
       errors.push(this.toErrorMessage(error));
@@ -55,36 +57,14 @@ export class GoogleBooksService {
     throw new Error(errors.join(" / "));
   }
 
-  private async fetchBooks(queryText: string): Promise<Book[]> {
-    const query = encodeURIComponent(queryText);
+  private async fetchBooks(queryText: string, apiKey: string): Promise<Book[]> {
     const books: Book[] = [];
     let startIndex = 0;
     let totalItems = Number.POSITIVE_INFINITY;
 
     while (books.length < SEARCH_RESULT_LIMIT && startIndex < totalItems) {
       const pageSize = Math.min(GOOGLE_BOOKS_PAGE_SIZE, SEARCH_RESULT_LIMIT - books.length);
-      const url = `https://www.googleapis.com/books/v1/volumes?q=${query}&maxResults=${pageSize}&startIndex=${startIndex}`;
-
-      let responseText = "";
-
-      try {
-        const response = await requestUrl({
-          url,
-          method: "GET",
-          headers: {
-            Accept: "application/json",
-          },
-        });
-
-        responseText = response.text;
-
-        if (response.status >= 400) {
-          throw new Error(`Google Books API error: ${response.status}`);
-        }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new Error(`Google Books API request failed: ${message}`);
-      }
+      const responseText = await this.fetchPage(queryText, pageSize, startIndex, apiKey);
 
       try {
         const data = JSON.parse(responseText) as GoogleBooksResponse;
@@ -108,6 +88,64 @@ export class GoogleBooksService {
     }
 
     return books;
+  }
+
+  private async fetchPage(
+    queryText: string,
+    pageSize: number,
+    startIndex: number,
+    apiKey: string,
+  ): Promise<string> {
+    const trimmedApiKey = apiKey.trim();
+    const params = new URLSearchParams({
+      q: queryText,
+      maxResults: String(pageSize),
+      startIndex: String(startIndex),
+    });
+
+    if (trimmedApiKey) {
+      params.set("key", trimmedApiKey);
+    }
+
+    const url = `https://www.googleapis.com/books/v1/volumes?${params.toString()}`;
+
+    for (let attempt = 0; attempt < MAX_RETRY_COUNT; attempt += 1) {
+      try {
+        const response = await requestUrl({
+          url,
+          method: "GET",
+          headers: {
+            Accept: "application/json",
+          },
+        });
+
+        if (response.status === 429 || response.status === 503) {
+          if (attempt === MAX_RETRY_COUNT - 1) {
+            throw new Error(this.buildQuotaMessage(response.status, trimmedApiKey));
+          }
+
+          await this.wait(INITIAL_RETRY_DELAY_MS * 2 ** attempt);
+          continue;
+        }
+
+        if (response.status >= 400) {
+          throw new Error(`Google Books API error: ${response.status}`);
+        }
+
+        return response.text;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+
+        if (this.isRetryableError(message) && attempt < MAX_RETRY_COUNT - 1) {
+          await this.wait(INITIAL_RETRY_DELAY_MS * 2 ** attempt);
+          continue;
+        }
+
+        throw new Error(`Google Books API request failed: ${message}`);
+      }
+    }
+
+    throw new Error(this.buildQuotaMessage(429, trimmedApiKey));
   }
 
   private normalizeBook(item: GoogleBooksVolume): Book | null {
@@ -197,5 +235,29 @@ export class GoogleBooksService {
 
   private normalizeForComparison(value: string): string {
     return value.toLowerCase().replace(/\s+/gu, "");
+  }
+
+  private isRetryableError(message: string): boolean {
+    return message.includes("429") || message.includes("503") || message.includes("temporarily unavailable");
+  }
+
+  private buildQuotaMessage(status: number, hasApiKey: string): string {
+    if (status === 429) {
+      return hasApiKey
+        ? "Google Books API が 429 を返しました。しばらく待って再試行してください。"
+        : "Google Books API が 429 を返しました。設定画面に API キーを入れると改善することがあります。";
+    }
+
+    if (status === 503) {
+      return "Google Books API が一時的に利用できません。少し待って再試行してください。";
+    }
+
+    return `Google Books API error: ${status}`;
+  }
+
+  private wait(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      window.setTimeout(resolve, ms);
+    });
   }
 }

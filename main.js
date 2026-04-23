@@ -23,18 +23,20 @@ __export(main_exports, {
   default: () => ReadingHistoryPlugin
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian6 = require("obsidian");
+var import_obsidian7 = require("obsidian");
 
 // src/services/google-books-service.ts
 var import_obsidian = require("obsidian");
 var SEARCH_RESULT_LIMIT = 30;
 var GOOGLE_BOOKS_PAGE_SIZE = 20;
+var MAX_RETRY_COUNT = 3;
+var INITIAL_RETRY_DELAY_MS = 600;
 var GoogleBooksService = class {
-  async searchByTitle(title) {
+  async searchByTitle(title, apiKey = "") {
     const normalizedTitle = title.trim();
     const errors = [];
     try {
-      const primaryBooks = await this.fetchBooks(`intitle:${normalizedTitle}`);
+      const primaryBooks = await this.fetchBooks(`intitle:${normalizedTitle}`, apiKey);
       if (primaryBooks.length > 0) {
         return this.rankBooks(normalizedTitle, primaryBooks);
       }
@@ -42,39 +44,21 @@ var GoogleBooksService = class {
       errors.push(this.toErrorMessage(error));
     }
     try {
-      const fallbackBooks = await this.fetchBooks(normalizedTitle);
+      const fallbackBooks = await this.fetchBooks(normalizedTitle, apiKey);
       return this.rankBooks(normalizedTitle, fallbackBooks);
     } catch (error) {
       errors.push(this.toErrorMessage(error));
     }
     throw new Error(errors.join(" / "));
   }
-  async fetchBooks(queryText) {
+  async fetchBooks(queryText, apiKey) {
     var _a;
-    const query = encodeURIComponent(queryText);
     const books = [];
     let startIndex = 0;
     let totalItems = Number.POSITIVE_INFINITY;
     while (books.length < SEARCH_RESULT_LIMIT && startIndex < totalItems) {
       const pageSize = Math.min(GOOGLE_BOOKS_PAGE_SIZE, SEARCH_RESULT_LIMIT - books.length);
-      const url = `https://www.googleapis.com/books/v1/volumes?q=${query}&maxResults=${pageSize}&startIndex=${startIndex}`;
-      let responseText = "";
-      try {
-        const response = await (0, import_obsidian.requestUrl)({
-          url,
-          method: "GET",
-          headers: {
-            Accept: "application/json"
-          }
-        });
-        responseText = response.text;
-        if (response.status >= 400) {
-          throw new Error(`Google Books API error: ${response.status}`);
-        }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new Error(`Google Books API request failed: ${message}`);
-      }
+      const responseText = await this.fetchPage(queryText, pageSize, startIndex, apiKey);
       try {
         const data = JSON.parse(responseText);
         const items = (_a = data.items) != null ? _a : [];
@@ -91,6 +75,48 @@ var GoogleBooksService = class {
       }
     }
     return books;
+  }
+  async fetchPage(queryText, pageSize, startIndex, apiKey) {
+    const trimmedApiKey = apiKey.trim();
+    const params = new URLSearchParams({
+      q: queryText,
+      maxResults: String(pageSize),
+      startIndex: String(startIndex)
+    });
+    if (trimmedApiKey) {
+      params.set("key", trimmedApiKey);
+    }
+    const url = `https://www.googleapis.com/books/v1/volumes?${params.toString()}`;
+    for (let attempt = 0; attempt < MAX_RETRY_COUNT; attempt += 1) {
+      try {
+        const response = await (0, import_obsidian.requestUrl)({
+          url,
+          method: "GET",
+          headers: {
+            Accept: "application/json"
+          }
+        });
+        if (response.status === 429 || response.status === 503) {
+          if (attempt === MAX_RETRY_COUNT - 1) {
+            throw new Error(this.buildQuotaMessage(response.status, trimmedApiKey));
+          }
+          await this.wait(INITIAL_RETRY_DELAY_MS * 2 ** attempt);
+          continue;
+        }
+        if (response.status >= 400) {
+          throw new Error(`Google Books API error: ${response.status}`);
+        }
+        return response.text;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (this.isRetryableError(message) && attempt < MAX_RETRY_COUNT - 1) {
+          await this.wait(INITIAL_RETRY_DELAY_MS * 2 ** attempt);
+          continue;
+        }
+        throw new Error(`Google Books API request failed: ${message}`);
+      }
+    }
+    throw new Error(this.buildQuotaMessage(429, trimmedApiKey));
   }
   normalizeBook(item) {
     var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o;
@@ -161,9 +187,29 @@ var GoogleBooksService = class {
   normalizeForComparison(value) {
     return value.toLowerCase().replace(/\s+/gu, "");
   }
+  isRetryableError(message) {
+    return message.includes("429") || message.includes("503") || message.includes("temporarily unavailable");
+  }
+  buildQuotaMessage(status, hasApiKey) {
+    if (status === 429) {
+      return hasApiKey ? "Google Books API \u304C 429 \u3092\u8FD4\u3057\u307E\u3057\u305F\u3002\u3057\u3070\u3089\u304F\u5F85\u3063\u3066\u518D\u8A66\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002" : "Google Books API \u304C 429 \u3092\u8FD4\u3057\u307E\u3057\u305F\u3002\u8A2D\u5B9A\u753B\u9762\u306B API \u30AD\u30FC\u3092\u5165\u308C\u308B\u3068\u6539\u5584\u3059\u308B\u3053\u3068\u304C\u3042\u308A\u307E\u3059\u3002";
+    }
+    if (status === 503) {
+      return "Google Books API \u304C\u4E00\u6642\u7684\u306B\u5229\u7528\u3067\u304D\u307E\u305B\u3093\u3002\u5C11\u3057\u5F85\u3063\u3066\u518D\u8A66\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002";
+    }
+    return `Google Books API error: ${status}`;
+  }
+  wait(ms) {
+    return new Promise((resolve) => {
+      window.setTimeout(resolve, ms);
+    });
+  }
 };
 
 // src/services/note-generator.ts
+var import_obsidian4 = require("obsidian");
+
+// src/services/cover-image-service.ts
 var import_obsidian3 = require("obsidian");
 
 // src/services/file-name-service.ts
@@ -173,12 +219,18 @@ var FileNameService = class {
     this.app = app;
   }
   async createUniqueMarkdownPath(folderPath, baseName) {
+    return this.createUniquePath(folderPath, baseName, "md");
+  }
+  async createUniquePath(folderPath, baseName, extension) {
     const normalizedFolderPath = (0, import_obsidian2.normalizePath)(folderPath);
     const safeBaseName = this.sanitizeFileName(baseName) || "Untitled Book";
-    let candidatePath = (0, import_obsidian2.normalizePath)(`${normalizedFolderPath}/${safeBaseName}.md`);
+    const normalizedExtension = extension.replace(/^\./u, "") || "bin";
+    let candidatePath = (0, import_obsidian2.normalizePath)(`${normalizedFolderPath}/${safeBaseName}.${normalizedExtension}`);
     let counter = 1;
     while (this.app.vault.getAbstractFileByPath(candidatePath)) {
-      candidatePath = (0, import_obsidian2.normalizePath)(`${normalizedFolderPath}/${safeBaseName} (${counter}).md`);
+      candidatePath = (0, import_obsidian2.normalizePath)(
+        `${normalizedFolderPath}/${safeBaseName} (${counter}).${normalizedExtension}`
+      );
       counter += 1;
     }
     return candidatePath;
@@ -188,21 +240,106 @@ var FileNameService = class {
   }
 };
 
+// src/services/cover-image-service.ts
+var DEFAULT_COVER_EXTENSION = "jpg";
+var CoverImageService = class {
+  constructor(app) {
+    this.app = app;
+    this.fileNameService = new FileNameService(app);
+  }
+  async saveCoverImage(book, booksFolder) {
+    const coverUrl = book.coverUrl.trim();
+    if (!coverUrl) {
+      return null;
+    }
+    const response = await (0, import_obsidian3.requestUrl)({
+      url: coverUrl,
+      method: "GET",
+      headers: {
+        Accept: "image/*"
+      }
+    });
+    if (response.status >= 400) {
+      throw new Error(`Cover image download failed: ${response.status}`);
+    }
+    const coverFolderPath = (0, import_obsidian3.normalizePath)(`${booksFolder}/_covers`);
+    await this.ensureFolder(coverFolderPath);
+    const extension = this.detectExtension(coverUrl, response.headers["content-type"]);
+    const baseName = [
+      this.fileNameService.sanitizeFileName(book.title) || "cover",
+      this.fileNameService.sanitizeFileName(book.sourceId) || "image"
+    ].filter(Boolean).join(" - ");
+    const filePath = await this.fileNameService.createUniquePath(
+      coverFolderPath,
+      baseName,
+      extension
+    );
+    await this.app.vault.createBinary(filePath, response.arrayBuffer);
+    return filePath;
+  }
+  async ensureFolder(folderPath) {
+    const normalizedFolderPath = (0, import_obsidian3.normalizePath)(folderPath);
+    const segments = normalizedFolderPath.split("/").filter(Boolean);
+    let currentPath = "";
+    for (const segment of segments) {
+      currentPath = currentPath ? `${currentPath}/${segment}` : segment;
+      if (!this.app.vault.getAbstractFileByPath(currentPath)) {
+        await this.app.vault.createFolder(currentPath);
+      }
+    }
+  }
+  detectExtension(url, contentType) {
+    var _a, _b, _c;
+    const fromContentType = this.extensionFromContentType(contentType);
+    if (fromContentType) {
+      return fromContentType;
+    }
+    const cleanedUrl = (_a = url.split("?")[0]) != null ? _a : url;
+    const match = cleanedUrl.match(/\.([a-z0-9]+)$/iu);
+    if (!match) {
+      return DEFAULT_COVER_EXTENSION;
+    }
+    const extension = (_c = (_b = match[1]) == null ? void 0 : _b.toLowerCase()) != null ? _c : DEFAULT_COVER_EXTENSION;
+    if (["jpg", "jpeg", "png", "webp", "gif"].includes(extension)) {
+      return extension;
+    }
+    return DEFAULT_COVER_EXTENSION;
+  }
+  extensionFromContentType(contentType) {
+    var _a;
+    const normalizedType = (_a = contentType == null ? void 0 : contentType.split(";")[0]) == null ? void 0 : _a.trim().toLowerCase();
+    switch (normalizedType) {
+      case "image/jpeg":
+        return "jpg";
+      case "image/png":
+        return "png";
+      case "image/webp":
+        return "webp";
+      case "image/gif":
+        return "gif";
+      default:
+        return null;
+    }
+  }
+};
+
 // src/services/note-generator.ts
 var NoteGenerator = class {
   constructor(app) {
     this.app = app;
     this.fileNameService = new FileNameService(app);
+    this.coverImageService = new CoverImageService(app);
   }
   async createBookNote(book, settings) {
-    const folderPath = (0, import_obsidian3.normalizePath)(settings.booksFolder.trim() || "Books");
+    const folderPath = (0, import_obsidian4.normalizePath)(settings.booksFolder.trim() || "Books");
     await this.ensureFolder(folderPath);
+    const coverPath = await this.downloadCoverImage(book, folderPath);
     const filePath = await this.fileNameService.createUniqueMarkdownPath(folderPath, book.title);
-    const content = this.buildNoteContent(book, settings.defaultStatus);
+    const content = this.buildNoteContent(book, settings.defaultStatus, coverPath);
     return this.app.vault.create(filePath, content);
   }
   async ensureFolder(folderPath) {
-    const normalizedFolderPath = (0, import_obsidian3.normalizePath)(folderPath);
+    const normalizedFolderPath = (0, import_obsidian4.normalizePath)(folderPath);
     if (normalizedFolderPath === "/") {
       return;
     }
@@ -215,7 +352,16 @@ var NoteGenerator = class {
       }
     }
   }
-  buildNoteContent(book, status) {
+  async downloadCoverImage(book, folderPath) {
+    var _a;
+    try {
+      return (_a = await this.coverImageService.saveCoverImage(book, folderPath)) != null ? _a : "";
+    } catch (error) {
+      console.warn("Reading History: failed to save cover image", error);
+      return "";
+    }
+  }
+  buildNoteContent(book, status, coverPath) {
     const registeredAt = this.formatDate(/* @__PURE__ */ new Date());
     const frontmatter = [
       "---",
@@ -226,14 +372,15 @@ var NoteGenerator = class {
       `publishedDate: "${this.escapeYaml(book.publishedDate)}"`,
       `isbn: "${this.escapeYaml(book.isbn)}"`,
       `coverUrl: "${this.escapeYaml(book.coverUrl)}"`,
+      `coverPath: "${this.escapeYaml(coverPath)}"`,
       `status: "${this.escapeYaml(status)}"`,
       `source: "${this.escapeYaml(book.source)}"`,
       `registeredAt: "${registeredAt}"`,
       "---"
     ].join("\n");
     const lines = [frontmatter, "", `# ${book.title}`, ""];
-    if (book.coverUrl) {
-      lines.push(`![Cover](${book.coverUrl})`, "");
+    if (coverPath) {
+      lines.push(`![[${coverPath}]]`, "");
     }
     lines.push("## Summary", "", book.description || "", "", "## Memo", "");
     return lines.join("\n");
@@ -258,8 +405,8 @@ ${yamlAuthors}`;
 };
 
 // src/settings/setting-tab.ts
-var import_obsidian4 = require("obsidian");
-var ReadingHistorySettingTab = class extends import_obsidian4.PluginSettingTab {
+var import_obsidian5 = require("obsidian");
+var ReadingHistorySettingTab = class extends import_obsidian5.PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
@@ -268,17 +415,24 @@ var ReadingHistorySettingTab = class extends import_obsidian4.PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
     containerEl.createEl("h2", { text: "Reading History \u8A2D\u5B9A" });
-    new import_obsidian4.Setting(containerEl).setName("\u4FDD\u5B58\u5148\u30D5\u30A9\u30EB\u30C0").setDesc("\u767B\u9332\u3057\u305F\u672C\u30CE\u30FC\u30C8\u3092\u4FDD\u5B58\u3059\u308B\u30D5\u30A9\u30EB\u30C0").addText((text) => {
+    new import_obsidian5.Setting(containerEl).setName("\u4FDD\u5B58\u5148\u30D5\u30A9\u30EB\u30C0").setDesc("\u767B\u9332\u3057\u305F\u672C\u30CE\u30FC\u30C8\u3092\u4FDD\u5B58\u3059\u308B\u30D5\u30A9\u30EB\u30C0").addText((text) => {
       text.setPlaceholder("Books").setValue(this.plugin.settings.booksFolder).onChange(async (value) => {
         this.plugin.settings.booksFolder = value.trim() || "Books";
         await this.plugin.saveSettings();
       });
     });
-    new import_obsidian4.Setting(containerEl).setName("\u30C7\u30D5\u30A9\u30EB\u30C8\u306E\u72B6\u614B").setDesc("\u65B0\u898F\u767B\u9332\u6642\u306E status \u306B\u4FDD\u5B58\u3059\u308B\u5024").addText((text) => {
+    new import_obsidian5.Setting(containerEl).setName("\u30C7\u30D5\u30A9\u30EB\u30C8\u306E\u72B6\u614B").setDesc("\u65B0\u898F\u767B\u9332\u6642\u306E status \u306B\u4FDD\u5B58\u3059\u308B\u5024").addText((text) => {
       text.setPlaceholder("read").setValue(this.plugin.settings.defaultStatus).onChange(async (value) => {
         this.plugin.settings.defaultStatus = value.trim() || "read";
         await this.plugin.saveSettings();
       });
+    });
+    new import_obsidian5.Setting(containerEl).setName("Google Books API \u30AD\u30FC").setDesc("429 \u3092\u907F\u3051\u308B\u305F\u3081\u3001Google Books API \u306E\u30AD\u30FC\u3092\u8A2D\u5B9A\u3067\u304D\u307E\u3059").addText((text) => {
+      text.setPlaceholder("AIza...").setValue(this.plugin.settings.googleBooksApiKey).onChange(async (value) => {
+        this.plugin.settings.googleBooksApiKey = value.trim();
+        await this.plugin.saveSettings();
+      });
+      text.inputEl.type = "password";
     });
   }
 };
@@ -286,13 +440,14 @@ var ReadingHistorySettingTab = class extends import_obsidian4.PluginSettingTab {
 // src/types/settings.ts
 var DEFAULT_SETTINGS = {
   booksFolder: "Books",
-  defaultStatus: "read"
+  defaultStatus: "read",
+  googleBooksApiKey: ""
 };
 
 // src/views/search-view.ts
-var import_obsidian5 = require("obsidian");
+var import_obsidian6 = require("obsidian");
 var READING_HISTORY_VIEW_TYPE = "reading-history-search";
-var ReadingHistorySearchView = class extends import_obsidian5.ItemView {
+var ReadingHistorySearchView = class extends import_obsidian6.ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
@@ -552,7 +707,7 @@ var ReadingHistorySearchView = class extends import_obsidian5.ItemView {
     var _a;
     const query = this.query.trim();
     if (!query) {
-      new import_obsidian5.Notice("\u672C\u306E\u30BF\u30A4\u30C8\u30EB\u3092\u5165\u529B\u3057\u3066\u304F\u3060\u3055\u3044");
+      new import_obsidian6.Notice("\u672C\u306E\u30BF\u30A4\u30C8\u30EB\u3092\u5165\u529B\u3057\u3066\u304F\u3060\u3055\u3044");
       return;
     }
     this.isLoading = true;
@@ -569,7 +724,7 @@ var ReadingHistorySearchView = class extends import_obsidian5.ItemView {
       console.error("Reading History: search failed", error);
       const message = error instanceof Error ? error.message : String(error);
       this.message = `\u691C\u7D22\u306B\u5931\u6557\u3057\u307E\u3057\u305F: ${message}`;
-      new import_obsidian5.Notice(this.message, 1e4);
+      new import_obsidian6.Notice(this.message, 1e4);
     } finally {
       this.isLoading = false;
       this.render();
@@ -585,11 +740,11 @@ var ReadingHistorySearchView = class extends import_obsidian5.ItemView {
     try {
       const file = await this.plugin.createBookNote(this.selectedBook);
       await this.app.workspace.getLeaf(true).openFile(file);
-      new import_obsidian5.Notice(`\u300C${this.selectedBook.title}\u300D\u3092\u767B\u9332\u3057\u307E\u3057\u305F`);
+      new import_obsidian6.Notice(`\u300C${this.selectedBook.title}\u300D\u3092\u767B\u9332\u3057\u307E\u3057\u305F`);
     } catch (error) {
       console.error("Reading History: register failed", error);
       const message = error instanceof Error ? error.message : String(error);
-      new import_obsidian5.Notice(`\u672C\u30CE\u30FC\u30C8\u306E\u4F5C\u6210\u306B\u5931\u6557\u3057\u307E\u3057\u305F: ${message}`, 1e4);
+      new import_obsidian6.Notice(`\u672C\u30CE\u30FC\u30C8\u306E\u4F5C\u6210\u306B\u5931\u6557\u3057\u307E\u3057\u305F: ${message}`, 1e4);
     } finally {
       this.isRegistering = false;
       this.render();
@@ -627,7 +782,7 @@ var ReadingHistorySearchView = class extends import_obsidian5.ItemView {
 };
 
 // src/main.ts
-var ReadingHistoryPlugin = class extends import_obsidian6.Plugin {
+var ReadingHistoryPlugin = class extends import_obsidian7.Plugin {
   constructor() {
     super(...arguments);
     this.settings = DEFAULT_SETTINGS;
@@ -666,7 +821,7 @@ var ReadingHistoryPlugin = class extends import_obsidian6.Plugin {
     this.app.workspace.detachLeavesOfType(READING_HISTORY_VIEW_TYPE);
   }
   async searchBooks(query) {
-    return this.googleBooksService.searchByTitle(query);
+    return this.googleBooksService.searchByTitle(query, this.settings.googleBooksApiKey);
   }
   async createBookNote(book) {
     return this.noteGenerator.createBookNote(book, this.settings);

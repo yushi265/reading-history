@@ -38,5 +38,19 @@ export class ReadingHistorySettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
           });
       });
+
+    new Setting(containerEl)
+      .setName("Google Books API キー")
+      .setDesc("429 を避けるため、Google Books API のキーを設定できます")
+      .addText((text) => {
+        text
+          .setPlaceholder("AIza...")
+          .setValue(this.plugin.settings.googleBooksApiKey)
+          .onChange(async (value) => {
+            this.plugin.settings.googleBooksApiKey = value.trim();
+            await this.plugin.saveSettings();
+          });
+        text.inputEl.type = "password";
+      });
   }
 }
